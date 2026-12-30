@@ -26,16 +26,17 @@ namespace GtaAtlas.Render
         public const int DefaultWidth = 384;
         public const int DefaultHeight = 256;
 
-        private const float ViewPitch = 0.3f;
-
-        private const float FieldOfView = 0.6f; // narrower than the viewport's: less perspective distortion
+        internal const float FieldOfView = 0.6f; // narrower than the viewport's: less perspective distortion
         private const int SettledFrames = 4;
         private const int TimeoutMs = 8000;
+        private const int ExtrasMs = 1500;
+        private const int SceneTimeoutMs = 25000; // hundreds of models
 
         private readonly GameAssets _assets;
         private readonly Thread _thread;
         private readonly Entity _target = new();
         private readonly LodFilter _lods = new();
+        private readonly PedCache _peds;
         private Host _host;
         private Renderer _renderer;
         private Camera _camera;
@@ -47,6 +48,7 @@ namespace GtaAtlas.Render
         public ThumbnailRenderer(GameAssets assets, int width = DefaultWidth, int height = DefaultHeight)
         {
             _assets = assets;
+            _peds = new PedCache(assets);
             Width = width;
             Height = height;
             Exception error = null;
@@ -102,18 +104,20 @@ namespace GtaAtlas.Render
         public int Width { get; }
         public int Height { get; }
 
-        public System.Drawing.Bitmap RenderProp(uint hash) => Render(() => ViewItem.Prop(_assets, hash));
-
-        public System.Drawing.Bitmap RenderVehicle(string name) => Render(() => ViewItem.Vehicle(_assets, name));
-
         /// <summary>
-        /// Loads (on the calling thread) and draws the model, blocking until it's fully streamed in (or a timeout).
-        /// Throws <see cref="ModelNotFoundException"/> when the game has no model or nothing ever draws.
+        /// Loads (on the calling thread) and draws what a source describes, blocking until it's fully streamed in (or a
+        /// timeout). Clips are drawn halfway through. Throws <see cref="ModelNotFoundException"/> when the game has no model
+        /// or nothing ever draws.
         /// </summary>
-        private System.Drawing.Bitmap Render(Func<ViewItem> load)
+        public System.Drawing.Bitmap Render(PreviewSource source)
         {
             _assets.Ready.Wait();
-            var item = load();
+            lock (_peds) // also held while drawing: the next load may undress the ped in view
+                return Render(ViewItem.Load(_assets, source, _peds));
+        }
+
+        private System.Drawing.Bitmap Render(ViewItem item)
+        {
             ObjectDisposedException.ThrowIf(_disposed, this);
             try
             {
@@ -129,6 +133,7 @@ namespace GtaAtlas.Render
         {
             ObjectDisposedException.ThrowIf(_sceneClosed, this);
             var context = _renderer.DXMan.context;
+            item.Clip?.SetTime(item.IsClip ? item.Clip.Duration * 0.5f : 0);
             Frame(item);
 
             var clock = Stopwatch.StartNew();
@@ -139,9 +144,11 @@ namespace GtaAtlas.Render
                 PumpContent();
                 DrawFrame(context, item, System.Drawing.Color.Black);
                 var count = _renderer.RenderedDrawables.Count;
-                settled = count > 0 && count == lastCount && FullyLoaded() ? settled + 1 : 0;
+                // Grass and lights aren't listed as drawables: give them a moment.
+                var drawn = count > 0 || (item.Scene?.Extras != null && clock.ElapsedMilliseconds > ExtrasMs);
+                settled = drawn && count == lastCount && item.Pending == 0 && _renderer.FullyLoaded() ? settled + 1 : 0;
                 lastCount = count;
-                if (clock.ElapsedMilliseconds > TimeoutMs)
+                if (clock.ElapsedMilliseconds > (item.Scene == null ? TimeoutMs : SceneTimeoutMs))
                 {
                     if (count == 0)
                         throw new ModelNotFoundException("The model did not render.");
@@ -163,27 +170,15 @@ namespace GtaAtlas.Render
         private void Frame(ViewItem item)
         {
             _camera.FieldOfView = FieldOfView;
-            _camera.TargetRotation = _camera.CurrentRotation = new Vector3(item.FrontYaw, ViewPitch, 0);
+            _camera.TargetRotation = _camera.CurrentRotation = new Vector3(item.FrontYaw, item.FrontPitch, 0);
             _camera.UpdateProj = true;
             _camera.Update(0); // computes ViewMatrix for the angle
-            AimLight(-_camera.ViewDirection);
-            var (target, distance) = Framing.Fit(item.BBMin, item.BBMax, _camera.ViewMatrix, FieldOfView, (float)Width / Height);
+            _renderer.AimLight(-_camera.ViewDirection);
+            var (target, distance) = Framing.Fit(item.Boxes, _camera.ViewMatrix, FieldOfView, (float)Width / Height);
             _target.Position = target;
             _camera.TargetDistance = _camera.CurrentDistance = distance;
-            _camera.ZNear = Math.Max(0.01f, item.Radius * 0.005f);
+            _camera.ZNear = Math.Max(0.01f, distance * 0.003f);
             _camera.UpdateProj = true;
-        }
-
-        /// <summary>
-        /// Key light from over the camera's left shoulder, so the side in view is lit whatever way the model faces.
-        /// <c>lightdirx/y</c> are the renderer's yaw/pitch of the direction towards the light (world is Z-up).
-        /// </summary>
-        private void AimLight(Vector3 towardsCamera)
-        {
-            var side = Vector3.Normalize(Vector3.Cross(Vector3.UnitZ, towardsCamera));
-            var light = Vector3.Normalize(towardsCamera + side * 0.5f + Vector3.UnitZ * 0.6f);
-            _renderer.lightdiry = (float)Math.Asin(light.Z);
-            _renderer.lightdirx = (float)Math.Atan2(light.X, -light.Y);
         }
 
         /// <summary>Uploads queued meshes and textures (the job of the viewport's content thread).</summary>
@@ -192,21 +187,6 @@ namespace GtaAtlas.Render
             for (var i = 0; i < 100 && _renderer.ContentThreadProc(); i++)
             {
             }
-        }
-
-        /// <summary>Every drawable drawn last frame has its geometry and textures on the GPU, and nothing waits for upload.</summary>
-        private bool FullyLoaded()
-        {
-            var cache = _renderer.RenderableCache;
-            if (cache.TotalQueueLength > 0)
-                return false;
-            foreach (var rendered in _renderer.RenderedDrawables)
-            {
-                var renderable = cache.GetRenderable(rendered.Drawable);
-                if (renderable is not { IsLoaded: true, AllTexturesLoaded: true })
-                    return false;
-            }
-            return true;
         }
 
         private void DrawFrame(DeviceContext context, ViewItem item, System.Drawing.Color background)
@@ -218,7 +198,7 @@ namespace GtaAtlas.Render
                 _renderer.Update(1 / 60f, 0, 0);
                 _renderer.BeginRender(context);
                 _renderer.RenderSkyAndClouds();
-                item.Render(_renderer, DetailLevel.High);
+                item.Render(_renderer, DetailLevel.High, rootMotion: false);
                 _lods.Apply(_renderer, item, DetailLevel.High);
                 _renderer.RenderQueued();
                 _renderer.RenderFinalPass();

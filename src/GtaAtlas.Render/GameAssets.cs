@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using CodeWalker.GameFiles;
@@ -17,6 +19,8 @@ namespace GtaAtlas.Render
         private const double CacheSeconds = 10;
 
         private readonly Thread _pump;
+        private readonly Lazy<PedFiles> _peds;
+        private readonly Action<string> _error;
         private volatile bool _running = true;
 
         private GameAssets(GameInstall install, Action<string> error)
@@ -25,11 +29,12 @@ namespace GtaAtlas.Render
             {
                 EnableDlc = true, // with no SelectedDlc, Init picks the latest one
                 LoadAudio = false,
-                LoadPeds = false,
+                LoadPeds = false, // PedFiles does it on demand
                 LoadVehicles = false, // ~3 s of vehicles.meta/carcols; the preview loads the yft directly (LoadVehicle)
                 BuildExtendedJenkIndex = false,
             };
-            error ??= _ => { };
+            _error = error ??= _ => { };
+            _peds = new Lazy<PedFiles>(() => new PedFiles(Cache, _error)); // ~2 s, so only when a ped is first shown
             Ready = Task.Run(() =>
             {
                 var progress = InitProgress.ForFolder(install.Folder);
@@ -97,6 +102,93 @@ namespace GtaAtlas.Render
             if (archetype.DrawableDict == 0 && Cache.GetYdrEntry(archetype.Hash) == null && Cache.GetYftEntry(archetype.Hash) == null)
                 return null;
             return Wait(() => Cache.TryGetDrawable(archetype), d => d != null, timeoutMs);
+        }
+
+        /// <summary>Ped files; the first use reads the ped list and variation data (~2 s).</summary>
+        internal PedFiles Peds => _peds.Value;
+
+        /// <summary>
+        /// Finds a clip by dictionary and name, blocking; null if missing. A later pack may replace a dictionary with one
+        /// that lacks the clip, so every copy is searched, newest first.
+        /// </summary>
+        internal ClipMapEntry LoadClip(string dict, string clip)
+        {
+            var hash = JenkHash.GenHash(dict.ToLowerInvariant());
+            var current = Cache.GetYcdEntry(hash);
+            if (Find(ReadFile<YcdFile>(Cache, current, _error), clip) is { } found)
+                return found;
+            var file = dict + ".ycd";
+            return Cache.AllRpfs
+                .SelectMany(r => r.AllEntries ?? [])
+                .OfType<RpfFileEntry>()
+                .Where(e => e != current && e.NameLower.Equals(file, StringComparison.OrdinalIgnoreCase))
+                .Reverse()
+                .Select(e => Find(ReadFile<YcdFile>(Cache, e, _error), clip))
+                .FirstOrDefault(c => c != null);
+        }
+
+        private static ClipMapEntry Find(YcdFile ycd, string clip)
+        {
+            if (ycd?.ClipMap == null)
+                return null;
+            // Most entries are keyed by the clip's name; texture clips by their model's, so compare names too.
+            return ycd.ClipMap.GetValueOrDefault(JenkHash.GenHash(clip.ToLowerInvariant()))
+                ?? ycd.ClipMapEntries?.FirstOrDefault(c => clip.Equals(ShortName(c?.Clip?.Name), StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>"pack:/some_clip.clip" → "some_clip".</summary>
+        private static string ShortName(string name) => name == null ? null : System.IO.Path.GetFileNameWithoutExtension(name.Replace("pack:/", ""));
+
+        /// <summary>Loads a map file by its path inside the game folder, with archetypes resolved; null if missing or unreadable.</summary>
+        internal YmapFile LoadMap(string path)
+        {
+            var ymap = ReadFile<YmapFile>(Cache, Cache.RpfMan.GetEntry(path) as RpfFileEntry, _error);
+            ymap?.InitYmapEntityArchetypes(Cache);
+            return ymap;
+        }
+
+        /// <summary>Places an interior at the origin, with its default entity sets; null if the archetype isn't an MLO.</summary>
+        internal YmapEntityDef CreateInterior(uint hash)
+        {
+            if (Cache.GetArchetype(hash) is not MloArchetype arch)
+                return null;
+            var instance = new CMloInstanceDef
+            {
+                CEntityDef = new CEntityDef
+                {
+                    archetypeName = hash,
+                    rotation = new SharpDX.Vector4(0, 0, 0, 1),
+                    scaleXY = 1,
+                    scaleZ = 1,
+                    parentIndex = -1,
+                    lodLevel = rage__eLodType.LODTYPES_DEPTH_ORPHANHD,
+                    lodDist = arch.LodDist,
+                },
+            };
+            var entity = new YmapEntityDef(null, 0, ref instance);
+            entity.SetArchetype(arch); // creates the interior's entities
+            entity.MloInstance?.InitYmapEntityArchetypes(Cache);
+            return entity.MloInstance == null ? null : entity;
+        }
+
+        /// <summary>Reads and parses a file right away, without the cache or its queue; null when missing or unreadable (logged).</summary>
+        internal static T ReadFile<T>(GameFileCache cache, RpfFileEntry entry, Action<string> error) where T : GameFile, PackedFile, new()
+        {
+            if (entry == null)
+                return null;
+            try
+            {
+                var file = new T { RpfFileEntry = entry, Name = entry.Name };
+                if (!cache.RpfMan.LoadFile(file, entry))
+                    return null;
+                file.Loaded = true;
+                return file;
+            }
+            catch (Exception e)
+            {
+                error($"{entry.Path}: {e.Message}");
+                return null;
+            }
         }
 
         /// <summary>Polls <paramref name="get"/> until <paramref name="done"/>; re-requesting matters, as the cache drops requests not renewed within 0.5 s.</summary>

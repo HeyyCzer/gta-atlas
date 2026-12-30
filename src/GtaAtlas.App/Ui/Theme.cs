@@ -36,6 +36,16 @@ internal static partial class Theme
     /// <summary>Colour that identifies a kind on badges and placeholder tiles.</summary>
     public static Color KindColor(string kind) => KindColors.GetValueOrDefault(kind, Muted);
 
+    /// <summary>Flat colour closest to a kind's image tile, for what can't paint its gradient.</summary>
+    public static Color Tile(string kind)
+    {
+        const float share = 0.08f;
+        var color = KindColor(kind);
+        return Color.FromArgb(Mix(Back.R, color.R), Mix(Back.G, color.G), Mix(Back.B, color.B));
+
+        static int Mix(int back, int front) => (int)(back + (front - back) * share);
+    }
+
     private static string Family(params string[] names)
     {
         using var installed = new InstalledFontCollection();
@@ -58,6 +68,7 @@ internal static partial class Theme
     public static Font Icon { get; } = new(IconFamily, 10f);
     public static Font IconSmall { get; } = new(IconFamily, 8f);
     public static Font IconLarge { get; } = new(IconFamily, 30f);
+    public static Font IconHuge { get; } = new(IconFamily, 54f);
 
     public const TextFormatFlags Line =
         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;

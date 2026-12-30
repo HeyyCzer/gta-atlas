@@ -96,10 +96,10 @@ public class ThumbnailRendererTests(ITestOutputHelper output)
         using var renderer = new ThumbnailRenderer(assets);
         foreach (var (name, render) in new (string, Func<Bitmap>)[]
                  {
-                     ("adder", () => renderer.RenderVehicle("adder")),
-                     ("prop_bench_01a", () => renderer.RenderProp(CodeWalker.GameFiles.JenkHash.GenHash("prop_bench_01a"))),
-                     ("prop_vend_soda_01", () => renderer.RenderProp(CodeWalker.GameFiles.JenkHash.GenHash("prop_vend_soda_01"))),
-                     ("prop_bench_01a again", () => renderer.RenderProp(CodeWalker.GameFiles.JenkHash.GenHash("prop_bench_01a"))),
+                     ("adder", () => renderer.Render(new VehicleSource("adder"))),
+                     ("prop_bench_01a", () => renderer.Render(new PropSource(CodeWalker.GameFiles.JenkHash.GenHash("prop_bench_01a")))),
+                     ("prop_vend_soda_01", () => renderer.Render(new PropSource(CodeWalker.GameFiles.JenkHash.GenHash("prop_vend_soda_01")))),
+                     ("prop_bench_01a again", () => renderer.Render(new PropSource(CodeWalker.GameFiles.JenkHash.GenHash("prop_bench_01a")))),
                  })
         {
             var sw = Stopwatch.StartNew();
@@ -121,7 +121,7 @@ public class ThumbnailRendererTests(ITestOutputHelper output)
                 Assert.True(HasColour(bitmap), "untextured (all grey)");
         }
 
-        Assert.Throws<ModelNotFoundException>(() => renderer.RenderVehicle("not_a_vehicle"));
+        Assert.Throws<ModelNotFoundException>(() => renderer.Render(new VehicleSource("not_a_vehicle")));
     }
 
     private static Rectangle Bounds(Bitmap b)

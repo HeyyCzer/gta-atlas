@@ -142,10 +142,26 @@ public class ThumbnailStoreTests
     }
 
     [Theory]
-    [InlineData(AssetKind.Prop, true)]
-    [InlineData(AssetKind.Vehicle, true)]
-    [InlineData(AssetKind.Ped, false)]
-    [InlineData(AssetKind.Anim, false)]
-    public void Supports_what_the_renderer_draws(string kind, bool supported) =>
+    [InlineData(AssetKind.Prop, true, true)]
+    [InlineData(AssetKind.Ped, true, true)]
+    [InlineData(AssetKind.Mlo, true, true)]
+    [InlineData(AssetKind.Anim, true, false)]
+    [InlineData(AssetKind.Ymap, true, false)]
+    [InlineData("weapon", false, false)]
+    public void Supports_what_the_renderer_draws(string kind, bool supported, bool bulk)
+    {
         Assert.Equal(supported, ThumbnailStore.Supports(kind));
+        Assert.Equal(bulk, ThumbnailStore.SupportsBulk(kind));
+    }
+
+    [Fact]
+    public void Clips_with_the_same_name_have_their_own_thumbnail()
+    {
+        var a = ThumbKey.Of(new AssetSummary(1, AssetKind.Anim, "dance@a/idle", "idle", 7, null, "base"));
+        var b = ThumbKey.Of(new AssetSummary(2, AssetKind.Anim, "dance@b/idle", "idle", 7, null, "base"));
+        var prop = ThumbKey.Of(new AssetSummary(3, AssetKind.Prop, "prop_a", "prop_a", 7, null, "base"));
+
+        Assert.NotEqual(a.Hash, b.Hash);
+        Assert.Equal(7u, prop.Hash);
+    }
 }

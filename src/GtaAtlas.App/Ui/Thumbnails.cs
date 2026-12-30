@@ -16,6 +16,7 @@ internal sealed class Thumbnails : IDisposable
     private const int TrimEverySaves = 200;
 
     private readonly ThumbnailStore _store;
+    private readonly Func<ThumbKey, PreviewSource?> _resolve;
     private readonly long _maxBytes;
     private int _savesSinceTrim;
     private readonly ThumbnailQueue<ThumbKey> _queue = new();
@@ -35,10 +36,12 @@ internal sealed class Thumbnails : IDisposable
     private int _backgroundDone;
     private int _backgroundTotal;
 
+    /// <param name="resolve">What to draw for a key; called on the worker thread. Null when there's nothing to show.</param>
     /// <param name="maxBytes">Disk budget for saved thumbnails (<see cref="ThumbnailStore.Trim"/>).</param>
-    public Thumbnails(ThumbnailStore store, long maxBytes)
+    public Thumbnails(ThumbnailStore store, Func<ThumbKey, PreviewSource?> resolve, long maxBytes)
     {
         _store = store;
+        _resolve = resolve;
         _maxBytes = maxBytes;
         _ui = SynchronizationContext.Current ?? throw new InvalidOperationException("Create on the UI thread.");
         _worker = new Thread(Work) { IsBackground = true, Name = "Thumbnails", Priority = ThreadPriority.BelowNormal };
@@ -93,7 +96,7 @@ internal sealed class Thumbnails : IDisposable
     /// <summary>Renders, after any visible card, every listed asset that has no thumbnail yet.</summary>
     public void GenerateAll(IEnumerable<ThumbKey> keys)
     {
-        var missing = keys.Where(k => ThumbnailStore.Supports(k.Kind)).ToList();
+        var missing = keys.Where(k => ThumbnailStore.SupportsBulk(k.Kind)).ToList();
         Interlocked.Add(ref _backgroundTotal, missing.Count);
         _queue.EnqueueBackground(missing);
     }
@@ -141,7 +144,7 @@ internal sealed class Thumbnails : IDisposable
             }
             catch (Exception e)
             {
-                AppLog.Write("thumbs", [$"{key.Kind} {key.Name}: {e}"]);
+                AppLog.Write("thumbs", [$"{key.Kind} {key.Key}: {e}"]);
                 Deliver(key, null, failed: true);
             }
             finally
@@ -175,7 +178,7 @@ internal sealed class Thumbnails : IDisposable
         Bitmap bitmap;
         try
         {
-            bitmap = key.Kind == AssetKind.Vehicle ? renderer.RenderVehicle(key.Name) : renderer.RenderProp(key.Hash);
+            bitmap = renderer.Render(_resolve(key) ?? throw new ModelNotFoundException("Nothing to show for this asset."));
         }
         catch (ModelNotFoundException e)
         {

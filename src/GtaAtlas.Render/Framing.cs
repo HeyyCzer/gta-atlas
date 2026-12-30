@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using SharpDX;
 
 namespace GtaAtlas.Render
@@ -13,13 +15,16 @@ namespace GtaAtlas.Render
         /// </summary>
         public static (Vector3 Target, float Distance) Fit(Vector3 bbMin, Vector3 bbMax, Matrix view, float fovY, float aspect, float fill = 0.94f)
         {
+            return Fit([new BoundingBox(bbMin, bbMax)], view, fovY, aspect, fill);
+        }
+
+        /// <summary>Same for several boxes, fitting their own corners rather than those of the (looser) box around them all.</summary>
+        public static (Vector3 Target, float Distance) Fit(IReadOnlyList<BoundingBox> boxes, Matrix view, float fovY, float aspect, float fill = 0.94f)
+        {
             var tanY = (float)Math.Tan(fovY * 0.5f) * fill;
             var tanX = tanY * aspect;
-            var corners = new Vector3[8];
-            for (var i = 0; i < 8; i++)
-                corners[i] = new Vector3((i & 1) == 0 ? bbMin.X : bbMax.X, (i & 2) == 0 ? bbMin.Y : bbMax.Y, (i & 4) == 0 ? bbMin.Z : bbMax.Z);
-
-            var target = (bbMin + bbMax) * 0.5f;
+            var corners = boxes.SelectMany(b => b.GetCorners()).ToArray();
+            var target = (corners.Aggregate(Vector3.Min) + corners.Aggregate(Vector3.Max)) * 0.5f;
             var viewInv = Matrix.Transpose(view); // rotation only
             var distance = 0f;
             for (var pass = 0; pass < 4; pass++)

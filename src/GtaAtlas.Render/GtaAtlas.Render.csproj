@@ -12,6 +12,10 @@
     <CodeWalkerDir>..\..\external\CodeWalker\</CodeWalkerDir>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="GtaAtlas.Tests" />
+  </ItemGroup>
+
   <!-- Renderer sources linked from upstream (see ROADMAP.md). Do not edit them; patch via Stubs.cs. -->
   <ItemGroup>
     <Compile Include="$(CodeWalkerDir)CodeWalker\Rendering\**\*.cs" Link="CodeWalker\Rendering\%(RecursiveDir)%(Filename)%(Extension)" />

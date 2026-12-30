@@ -13,7 +13,8 @@ internal sealed record OptionStepper(string Label, Func<string> Value, Action<in
 internal sealed record OptionToggle(string Label, string? Detail, Func<bool> On, Action<bool> Set) : OptionRow(Label);
 
 /// <summary>A clickable entry of a list; <paramref name="Selected"/> marks the current one.</summary>
-internal sealed record OptionPick(string Label, string? Detail, Func<bool> Selected, Action Pick) : OptionRow(Label);
+/// <param name="Peek">Shows the entry while the mouse rests on it; <see cref="OptionList.PeekEnded"/> tells when to stop.</param>
+internal sealed record OptionPick(string Label, string? Detail, Func<bool> Selected, Action Pick, Action? Peek = null) : OptionRow(Label);
 
 /// <summary>
 /// Scrollable, virtualized list of settings and entries (ped components, entity sets, rooms, clips): rows have one
@@ -25,6 +26,8 @@ internal sealed class OptionList : ThemedControl
     private IReadOnlyList<OptionRow> _rows = [];
     private int _hover = -1;
     private int _hoverStep; // -1 / +1 when over a stepper's arrow
+    private readonly System.Windows.Forms.Timer _peekTimer = new() { Interval = 180 };
+    private bool _peeking;
 
     public OptionList()
     {
@@ -35,12 +38,38 @@ internal sealed class OptionList : ThemedControl
             UpdateHover(PointToClient(MousePosition));
             Invalidate();
         };
+        _peekTimer.Tick += (_, _) =>
+        {
+            _peekTimer.Stop();
+            if (_hover >= 0 && _hover < _rows.Count && _rows[_hover] is OptionPick { Peek: { } peek })
+            {
+                _peeking = true;
+                peek();
+            }
+            else
+                EndPeek();
+        };
+    }
+
+    /// <summary>The mouse left the entry it was peeking at, or picked one.</summary>
+    public event EventHandler? PeekEnded;
+
+    private void EndPeek()
+    {
+        _peekTimer.Stop();
+        if (!_peeking)
+            return;
+        _peeking = false;
+        PeekEnded?.Invoke(this, EventArgs.Empty);
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
+        {
             _smooth.Dispose();
+            _peekTimer.Dispose();
+        }
         base.Dispose(disposing);
     }
 
@@ -53,11 +82,18 @@ internal sealed class OptionList : ThemedControl
     public void SetRows(IReadOnlyList<OptionRow> rows, bool keepScroll = false)
     {
         _rows = rows;
-        _hover = -1;
         if (keepScroll)
+        {
+            _hover = _hover < rows.Count ? _hover : -1;
             _smooth.Clamp();
+        }
         else
+        {
+            _hover = -1;
+            _peekTimer.Stop();
+            _peeking = false;
             _smooth.Jump(0);
+        }
         Invalidate();
     }
 
@@ -192,6 +228,12 @@ internal sealed class OptionList : ThemedControl
             step = StepBounds(RowBounds(hit), -1).Contains(p) ? -1 : StepBounds(RowBounds(hit), 1).Contains(p) ? 1 : 0;
         if (hit == _hover && step == _hoverStep)
             return;
+        if (hit != _hover)
+        {
+            // The timer also ends the last peek: going from one entry to the next shouldn't flash back in between.
+            _peekTimer.Stop();
+            _peekTimer.Start();
+        }
         _hover = hit;
         _hoverStep = step;
         Cursor = hit >= 0 && (step != 0 || _rows[hit] is OptionToggle or OptionPick) ? Cursors.Hand : Cursors.Default;
@@ -208,6 +250,8 @@ internal sealed class OptionList : ThemedControl
     {
         _hover = -1;
         _hoverStep = 0;
+        EndPeek();
+        Invalidate();
         base.OnMouseLeave(e);
     }
 
@@ -225,6 +269,8 @@ internal sealed class OptionList : ThemedControl
                     t.Set(!t.On());
                     break;
                 case OptionPick p:
+                    _peekTimer.Stop();
+                    _peeking = false; // what it showed stays
                     p.Pick();
                     break;
             }

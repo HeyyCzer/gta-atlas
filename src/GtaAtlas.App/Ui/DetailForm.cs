@@ -6,7 +6,7 @@ using GtaAtlas.Render;
 namespace GtaAtlas.App.Ui;
 
 /// <summary>
-/// Modal detail window for one asset: 3D preview on the left (props and vehicles), info on the right.
+/// Modal detail window for one asset: 3D preview on the left, options for it and info on the right (Tab hides them).
 /// ←/→ step through the current result list, Esc closes.
 /// </summary>
 internal sealed class DetailForm : Form
@@ -19,15 +19,26 @@ internal sealed class DetailForm : Form
     private readonly DetailHeader _header = new() { Dock = DockStyle.Top };
     private readonly PillButton _favorite = new() { Icon = Glyph.Star, Text = "Favorite" };
     private readonly PillButton _copyName = new() { Icon = Glyph.Copy, Text = "Copy name", Primary = true };
+    private readonly PillButton _copyLua = new() { Icon = Glyph.Code, Text = "Copy Lua" };
+    private readonly Segmented _tabs = new() { BackColor = Theme.Surface };
+    private readonly Panel _tabBar;
+    private readonly Panel _side;
     private readonly DetailView _info = new() { Dock = DockStyle.Fill };
+    private readonly OptionList _optionList = new() { Dock = DockStyle.Fill };
+    private readonly PreviewOptions _options;
     private readonly Toast _toast = new();
 
     private AssetDetail? _detail;
     private bool _isFavorite;
+    private bool _wantInfo; // the user picked the Info tab; kept while browsing
+    private AssetSummary? _clip; // playing: the asset itself, or the first of a dictionary
+    private long _dictId;
+    private IReadOnlyList<AssetSummary> _clips = [];
 
     public DetailForm(AssetQueries queries, GameAssets? assets, Func<int, AssetSummary?> itemAt, int count, int index)
     {
         _preview = new PreviewPane(assets) { Dock = DockStyle.Fill };
+        _options = new PreviewOptions(_preview, _optionList);
         _queries = queries;
         _itemAt = itemAt;
         _count = count;
@@ -47,26 +58,37 @@ internal sealed class DetailForm : Form
         ClientSize = new Size(1180, 720);
         MinimumSize = new Size(820, 520);
 
+        int Dip(int value) => LogicalToDeviceUnits(value);
         var actions = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = LogicalToDeviceUnits(58),
-            Padding = new Padding(LogicalToDeviceUnits(22), 0, 0, LogicalToDeviceUnits(14)),
+            Height = Dip(54),
+            Padding = new Padding(Dip(24), 0, 0, 0),
             BackColor = Theme.Surface,
             WrapContents = false,
         };
-        _favorite.BackColor = _copyName.BackColor = Theme.Surface;
-        _favorite.Margin = new Padding(0, 0, LogicalToDeviceUnits(8), 0);
-        actions.Controls.AddRange([_copyName, _favorite]);
+        PillButton[] buttons = [_copyName, _copyLua, _favorite];
+        foreach (var button in buttons)
+        {
+            button.BackColor = Theme.Surface;
+            button.Margin = new Padding(0, 0, Dip(8), 0);
+        }
+        actions.Controls.AddRange(buttons);
 
-        var side = new Panel { Dock = DockStyle.Right, Width = LogicalToDeviceUnits(470), BackColor = Theme.Surface };
-        side.Controls.Add(_info);
-        side.Controls.Add(new Divider { Dock = DockStyle.Top });
-        side.Controls.Add(actions);
-        side.Controls.Add(_header);
+        _tabBar = new Panel { Dock = DockStyle.Top, Height = Dip(58), BackColor = Theme.Surface };
+        _tabs.Location = new Point(Dip(24), Dip(12));
+        _tabBar.Controls.Add(_tabs);
+
+        _side = new Panel { Dock = DockStyle.Right, Width = Dip(470), BackColor = Theme.Surface };
+        _side.Controls.Add(_info);
+        _side.Controls.Add(_optionList);
+        _side.Controls.Add(_tabBar);
+        _side.Controls.Add(new Divider { Dock = DockStyle.Top });
+        _side.Controls.Add(actions);
+        _side.Controls.Add(_header);
 
         Controls.Add(_preview);
-        Controls.Add(side);
+        Controls.Add(_side);
         Controls.Add(_toast);
 
         _favorite.Click += (_, _) => ToggleFavorite();
@@ -76,7 +98,25 @@ internal sealed class DetailForm : Form
                 Copy(AssetText.CopyText(_detail.Asset));
         };
         _info.Copied += (_, text) => Copy(text);
+        _copyLua.Click += (_, _) =>
+        {
+            if (Lua() is { } lua && Clipboard2.TrySet(lua))
+                _toast.Show("Copied Lua");
+        };
+        _tabs.SelectedChanged += (_, _) =>
+        {
+            _wantInfo = _tabs.Selected == 1;
+            SyncTabs();
+        };
         _preview.Navigate += (_, delta) => Step(delta);
+        _preview.PanelToggled += (_, _) => _side.Visible = !_side.Visible;
+        _preview.SetPeds(queries.Search(new SearchQuery { Kind = AssetKind.Ped, Limit = 5000 }).Items.Select(p => p.Name));
+        _options.ClipPicked += (_, clip) => ShowAsset(clip);
+        _options.ClipPeeked += (_, clip) =>
+        {
+            if ((clip ?? _clip) is { } shown)
+                _preview.Peek(PreviewSources.For(shown));
+        };
 
         ShowAsset(index);
     }
@@ -92,14 +132,62 @@ internal sealed class DetailForm : Form
         if (_itemAt(index) is not { } item)
             return;
         Index = index;
+        ShowAsset(item);
+    }
+
+    /// <summary>Shows an asset; one reached from the current asset (a sibling clip) may be outside the result list.</summary>
+    private void ShowAsset(AssetSummary item)
+    {
         _detail = _queries.Get(item.Id);
         _isFavorite = _queries.IsFavorite(item.Kind, item.Key);
         Text = $"{item.Name} — GTA Atlas";
         _header.Display(item);
-        _preview.Display(item, index, _count);
         _info.Display(_detail);
+        _preview.SetPosition(item, Index, _count);
         UpdateFavorite();
+        _copyLua.Visible = Lua() is not null;
+
+        var clips = Clips();
+        var clip = item.Kind == AssetKind.AnimDict ? clips.FirstOrDefault() : item;
+        _clip = clips.Count > 0 ? clip : null;
+        _options.Display(_detail, clips, _clip);
+        _tabs.Segments = [new Segment(null, PreviewOptions.Title(item.Kind) ?? ""), new Segment(null, "Info")];
+        SyncTabs();
+        var source = clip is null ? null : PreviewSources.For(clip, _detail);
+        _preview.Show(_options.Apply(source), clip is null ? "This dictionary has no clips" : "No 3D preview for this asset");
     }
+
+    /// <summary>Clips of the dictionary shown, or of the shown clip's.</summary>
+    private IReadOnlyList<AssetSummary> Clips()
+    {
+        var dict = _detail?.Asset.Kind switch
+        {
+            AssetKind.AnimDict => _detail.Asset,
+            AssetKind.Anim => _detail.Parent,
+            _ => null,
+        };
+        if (dict is null)
+            return [];
+        if (dict.Id != _dictId)
+        {
+            _dictId = dict.Id;
+            _clips = _queries.Search(new SearchQuery { Kind = AssetKind.Anim, ParentId = dict.Id, Limit = 10000 }).Items;
+        }
+        return _clips;
+    }
+
+    /// <summary>Kinds without options go straight to the info, without tabs.</summary>
+    private void SyncTabs()
+    {
+        var hasOptions = _detail is not null && PreviewOptions.Title(_detail.Asset.Kind) is not null;
+        var info = !hasOptions || _wantInfo;
+        _tabBar.Visible = hasOptions;
+        _tabs.Selected = _wantInfo ? 1 : 0;
+        _info.Visible = info;
+        _optionList.Visible = !info;
+    }
+
+    private string? Lua() => _detail is null ? null : ScriptSnippets.Lua(_detail.Asset, _detail.Data, _options.Texture);
 
     private void Step(int delta)
     {
@@ -151,7 +239,14 @@ internal sealed class DetailForm : Form
             case Keys.Control | Keys.D:
                 ToggleFavorite();
                 return true;
-            case Keys.W or Keys.B or Keys.S or Keys.L when _preview.HandleKey(keyData):
+            case Keys.Tab:
+                _side.Visible = !_side.Visible;
+                return true;
+            case var key when _preview.Viewport is { } view && view.IsFlightKey(key & Keys.KeyCode) && (key & (Keys.Control | Keys.Alt)) == 0:
+                if (!view.Focused)
+                    view.Focus(); // it reads the keys itself
+                break;
+            case var key when _preview.HandleKey(key):
                 return true;
         }
         return base.ProcessCmdKey(ref msg, keyData);
@@ -199,289 +294,6 @@ internal sealed class DetailForm : Form
             TextRenderer.DrawText(g, _item.Name, Theme.Title, name, Theme.Text, Theme.Line);
             if (AssetText.Subtitle(_item) is { } sub)
                 TextRenderer.DrawText(g, sub, Theme.UiFont, new Rectangle(pad, Px(88), Width - pad * 2, Px(24)), Theme.Muted, Theme.Line);
-        }
-    }
-
-    /// <summary>
-    /// Left area: 3D viewport for kinds it can show (placeholder with status otherwise), view toolbar, position and
-    /// prev/next. The viewport is a native D3D window that nothing can be painted over, so controls sit above and below it.
-    /// </summary>
-    private sealed class PreviewPane : ThemedControl
-    {
-        private static readonly string[] LodNames = ["High", "Medium", "Low", "Very low"];
-
-        private readonly GameAssets? _assets;
-        private readonly Segmented _lodPick = new();
-        private readonly PillButton _wireframe = new() { Text = "Wireframe" };
-        private readonly PillButton _bounds = new() { Text = "Bounds" };
-        private readonly PillButton _skeleton = new() { Text = "Skeleton" };
-        private readonly ToolTip _toolTip = new();
-        private IReadOnlyList<DetailLevel> _lods = [DetailLevel.High];
-        private DetailLevel _lod; // requested; kept while browsing models that lack it
-        private bool _syncingLods;
-        private ModelViewport? _viewport;
-        private AssetSummary? _item;
-        private int _index;
-        private int _count;
-        private int _hoverArrow;
-        private string _message = "";
-
-        public PreviewPane(GameAssets? assets)
-        {
-            _assets = assets;
-            foreach (var c in Toolbar)
-            {
-                c.BackColor = Theme.Back;
-                c.Height = Px(34);
-                c.Visible = false;
-                Controls.Add(c);
-            }
-            _toolTip.SetToolTip(_lodPick, "Level of detail (L)");
-            _toolTip.SetToolTip(_wireframe, "Wireframe (W)");
-            _toolTip.SetToolTip(_bounds, "Bounding box (B)");
-            _toolTip.SetToolTip(_skeleton, "Skeleton bones (S)");
-            _lodPick.SelectedChanged += (_, _) =>
-            {
-                if (!_syncingLods && _lodPick.Selected < _lods.Count)
-                    SetLod(_lods[_lodPick.Selected]);
-            };
-            _wireframe.Click += (_, _) => Toggle(_wireframe);
-            _bounds.Click += (_, _) => Toggle(_bounds);
-            _skeleton.Click += (_, _) => Toggle(_skeleton);
-        }
-
-        private Control[] Toolbar => [_lodPick, _wireframe, _bounds, _skeleton];
-
-        /// <summary>W/B/S toggle view options, L cycles the level of detail. False when no model is shown.</summary>
-        public bool HandleKey(Keys key)
-        {
-            if (_viewport is not { Visible: true })
-                return false;
-            switch (key)
-            {
-                case Keys.W:
-                    Toggle(_wireframe);
-                    break;
-                case Keys.B:
-                    Toggle(_bounds);
-                    break;
-                case Keys.S:
-                    Toggle(_skeleton);
-                    break;
-                case Keys.L:
-                    var shown = _lods.ToList().IndexOf(ModelLods.Effective(_lods, _lod));
-                    SetLod(_lods[(shown + 1) % _lods.Count]);
-                    break;
-            }
-            return true;
-        }
-
-        private void Toggle(PillButton button)
-        {
-            button.Checked = !button.Checked;
-            ApplyViewOptions();
-        }
-
-        private void SetLod(DetailLevel lod)
-        {
-            _lod = lod;
-            ApplyViewOptions();
-            SyncLodPick();
-        }
-
-        private void ApplyViewOptions()
-        {
-            if (_viewport is null)
-                return;
-            _viewport.Lod = _lod;
-            _viewport.Wireframe = _wireframe.Checked;
-            _viewport.ShowBounds = _bounds.Checked;
-            _viewport.ShowSkeleton = _skeleton.Checked;
-        }
-
-        /// <summary>Lists the levels the current model has, with the one actually drawn selected.</summary>
-        private void SyncLodPick()
-        {
-            _syncingLods = true;
-            _lodPick.Segments = _lods.Select(l => new Segment(null, LodNames[(int)l])).ToList();
-            _lodPick.Selected = _lods.ToList().IndexOf(ModelLods.Effective(_lods, _lod));
-            _syncingLods = false;
-            LayoutToolbar();
-        }
-
-        private void ShowToolbar(bool visible)
-        {
-            foreach (var c in Toolbar)
-                c.Visible = visible;
-        }
-
-        private void LayoutToolbar()
-        {
-            var x = Stage.X;
-            foreach (var c in Toolbar)
-            {
-                c.Location = new Point(x, Px(24));
-                x += c.Width + Px(c == _lodPick ? 16 : 8);
-            }
-        }
-
-        public event EventHandler<int>? Navigate;
-
-        public void Display(AssetSummary item, int index, int count)
-        {
-            _item = item;
-            _index = index;
-            _count = count;
-            ShowModel(item);
-            Invalidate();
-        }
-
-        private void ShowModel(AssetSummary item)
-        {
-            var supported = item.Kind is AssetKind.Prop or AssetKind.Vehicle;
-            if (!supported || _assets is null)
-            {
-                _message = supported ? "3D preview needs the game folder" : "3D preview coming soon";
-                if (_viewport is not null)
-                {
-                    _viewport.Clear();
-                    _viewport.Visible = false;
-                }
-                ShowToolbar(false);
-                return;
-            }
-
-            if (_viewport is null)
-            {
-                _viewport = new ModelViewport(_assets, Rectangle.Inflate(Stage, -1, -1).Size) { Background = Theme.Surface };
-                _viewport.ItemLoaded += (_, error) =>
-                {
-                    _message = $"Preview unavailable: {error}";
-                    _viewport.Visible = error is null;
-                    _lods = _viewport.AvailableLods;
-                    SyncLodPick();
-                    ShowToolbar(error is null);
-                    Invalidate();
-                };
-                Controls.Add(_viewport);
-                ApplyViewOptions();
-                LayoutViewport();
-            }
-            _message = _assets.Ready.IsCompleted ? "Loading model…" : "Loading game files…";
-            if (item.Kind == AssetKind.Vehicle)
-                _viewport.ShowVehicle(item.Name);
-            else
-                _viewport.ShowProp(item.Hash);
-            if (!_assets.Ready.IsCompleted)
-                _ = RepaintWhileScanning();
-        }
-
-        /// <summary>Repaints the cache scan status until the game files are ready.</summary>
-        private async Task RepaintWhileScanning()
-        {
-            while (_assets is { Ready.IsCompleted: false } && !IsDisposed)
-            {
-                Invalidate();
-                await Task.Delay(250);
-            }
-        }
-
-        private Rectangle Stage => new(Px(24), Px(70), Width - Px(48), Height - Px(126));
-        private Rectangle Arrow(int dir) => new(Stage.X + (dir < 0 ? 0 : Px(40)), Stage.Bottom + Px(12), Px(34), Px(30));
-
-        private void LayoutViewport()
-        {
-            if (_viewport is not null)
-                _viewport.Bounds = Rectangle.Inflate(Stage, -1, -1);
-        }
-
-        protected override void OnLayout(LayoutEventArgs e)
-        {
-            base.OnLayout(e);
-            LayoutViewport();
-            LayoutToolbar();
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing && _viewport is not null)
-            {
-                _viewport.Close(); // releases the D3D device; a child form is not closed with its parent
-                _viewport.Dispose();
-            }
-            base.Dispose(disposing);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            g.Clear(BackColor);
-            if (_item is null)
-                return;
-
-            var stage = Stage;
-            var color = Theme.KindColor(_item.Kind);
-            using (var path = Theme.RoundedRect(stage, Px(16)))
-            using (var brush = new System.Drawing.Drawing2D.LinearGradientBrush(stage, Color.FromArgb(0x1C, color), Color.FromArgb(0x04, color), 90f))
-            {
-                using var back = new SolidBrush(Theme.Surface);
-                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                g.FillPath(back, path);
-                g.FillPath(brush, path);
-                using var pen = new Pen(Theme.Border);
-                g.DrawPath(pen, path);
-            }
-            var showing = _viewport is { Visible: true };
-            if (!showing)
-            {
-                var icon = new Rectangle(stage.X, stage.Y + stage.Height / 2 - Px(70), stage.Width, Px(100));
-                using (var big = new Font(Theme.IconLarge.FontFamily, 54f))
-                    Theme.DrawIcon(g, AssetGridView.KindGlyph(_item.Kind), icon, Color.FromArgb(0xA0, color), big);
-                var text = _assets is { Ready.IsCompleted: false } && _viewport is not null ? $"{_message}\n{_assets.Describe()}" : _message;
-                TextRenderer.DrawText(g, text, Theme.UiFont, new Rectangle(stage.X + Px(16), icon.Bottom + Px(8), stage.Width - Px(32), Px(48)), Theme.Faint,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-            }
-
-            foreach (var dir in new[] { -1, 1 })
-            {
-                var r = Arrow(dir);
-                var enabled = dir < 0 ? _index > 0 : _index < _count - 1;
-                Theme.FillRounded(g, r, Px(8), enabled && _hoverArrow == dir ? Theme.Hover : Theme.Raised, Theme.Border);
-                Theme.DrawIcon(g, dir < 0 ? Glyph.ChevronLeft : Glyph.ChevronRight, r, enabled ? Theme.Text : Theme.Faint);
-            }
-
-            var footer = new Rectangle(Arrow(1).Right + Px(12), stage.Bottom + Px(12), stage.Right - Arrow(1).Right - Px(12), Px(30));
-            TextRenderer.DrawText(g, $"{_index + 1:N0} of {_count:N0}", Theme.Bold, footer, Theme.Muted, Theme.Line);
-            var hints = showing
-                ? "Drag  orbit     Right-drag  pan     Wheel  zoom     R  reset     ←  →  browse     Esc  close"
-                : "←  →  browse     Ctrl+C  copy name     Ctrl+D  favorite     Esc  close";
-            TextRenderer.DrawText(g, hints, Theme.Small, footer, Theme.Faint, Theme.Line | TextFormatFlags.Right);
-        }
-
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            var hover = Arrow(-1).Contains(e.Location) ? -1 : Arrow(1).Contains(e.Location) ? 1 : 0;
-            if (hover != _hoverArrow)
-            {
-                _hoverArrow = hover;
-                Cursor = hover != 0 ? Cursors.Hand : Cursors.Default;
-                Invalidate();
-            }
-            base.OnMouseMove(e);
-        }
-
-        protected override void OnMouseLeave(EventArgs e)
-        {
-            _hoverArrow = 0;
-            Invalidate();
-            base.OnMouseLeave(e);
-        }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            if (_hoverArrow != 0)
-                Navigate?.Invoke(this, _hoverArrow);
-            base.OnMouseDown(e);
         }
     }
 }

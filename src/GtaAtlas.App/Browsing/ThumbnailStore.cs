@@ -1,11 +1,14 @@
+using CodeWalker.GameFiles;
 using GtaAtlas.Data;
 
 namespace GtaAtlas.App.Browsing;
 
-/// <summary>Identifies a thumbnail; vehicles load by model name, props by archetype hash.</summary>
-public readonly record struct ThumbKey(string Kind, uint Hash, string Name)
+/// <summary>Identifies a thumbnail: <paramref name="Hash"/> names the file, <paramref name="Key"/> finds the asset again.</summary>
+public readonly record struct ThumbKey(string Kind, uint Hash, string Key)
 {
-    public static ThumbKey Of(AssetSummary item) => new(item.Kind, item.Hash, item.Name);
+    /// <summary>Clip names repeat across dictionaries ("idle_a"), so clips hash their whole key.</summary>
+    public static ThumbKey Of(AssetSummary item) =>
+        new(item.Kind, item.Kind == AssetKind.Anim ? JenkHash.GenHash(item.Key) : item.Hash, item.Key);
 }
 
 /// <summary>
@@ -19,7 +22,13 @@ public sealed class ThumbnailStore(string root)
     public string Root { get; } = root;
 
     /// <summary>Kinds the renderer can draw.</summary>
-    public static bool Supports(string kind) => kind is AssetKind.Prop or AssetKind.Vehicle;
+    public static bool Supports(string kind) => PreviewSources.Supports(kind);
+
+    /// <summary>
+    /// Kinds worth rendering in bulk. Clips (270K) and map files would take most of a day and evict everything else from
+    /// the cache; they are drawn as they come into view.
+    /// </summary>
+    public static bool SupportsBulk(string kind) => Supports(kind) && kind is not (AssetKind.Anim or AssetKind.AnimDict or AssetKind.Ymap);
 
     public string PathFor(ThumbKey key) => Path.Combine(Root, key.Kind, $"{key.Hash:x8}.png");
 

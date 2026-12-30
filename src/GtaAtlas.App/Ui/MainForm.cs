@@ -53,7 +53,7 @@ internal sealed class MainForm : Form
         _settings = settings;
         _db = db;
         _queries = new AssetQueries(db);
-        _thumbnails = new Thumbnails(new ThumbnailStore(paths.Thumbnails), Math.Max(50, settings.ThumbnailCacheMb) * (1L << 20));
+        _thumbnails = new Thumbnails(new ThumbnailStore(paths.Thumbnails), key => PreviewSources.ForThumbnail(_queries, key), Math.Max(50, settings.ThumbnailCacheMb) * (1L << 20));
         _grid.Thumbnails = _thumbnails;
 
         Text = "GTA Atlas";
@@ -84,7 +84,7 @@ internal sealed class MainForm : Form
         ];
         _generate.BackColor = Theme.Back;
         _generate.Visible = false;
-        _toolTip.SetToolTip(_generate, "Render a thumbnail for every prop and vehicle in this list that has none yet");
+        _toolTip.SetToolTip(_generate, "Render a thumbnail for everything in this list that has none yet");
         _top.Controls.AddRange([_title, _generate, _scope, _view, _search, _dlc, _gender, _chips]);
         _top.Layout += (_, _) => LayoutTop();
 
@@ -400,18 +400,18 @@ internal sealed class MainForm : Form
         _grid.Focus();
     }
 
-    /// <summary>"Generate thumbnails" shows where the list can hold props or vehicles, once the renderer is up.</summary>
+    /// <summary>"Generate thumbnails" shows where the list can hold kinds worth it, once the renderer is up.</summary>
     private void UpdateGenerateButton()
     {
         var kind = _state.Category.Kind;
-        var visible = _thumbnails.CanRender && !_state.Category.IsDlcList && (kind is null || ThumbnailStore.Supports(kind));
+        var visible = _thumbnails.CanRender && !_state.Category.IsDlcList && (kind is null || ThumbnailStore.SupportsBulk(kind));
         if (visible == _generate.Visible)
             return;
         _generate.Visible = visible;
         _top.PerformLayout();
     }
 
-    /// <summary>Starts rendering every missing thumbnail of the current result (props and vehicles), or stops it.</summary>
+    /// <summary>Starts rendering every missing thumbnail of the current result, or stops it.</summary>
     private async void ToggleGenerate()
     {
         if (_thumbnails.Generating is not null)
@@ -421,8 +421,8 @@ internal sealed class MainForm : Form
         }
 
         var query = _state.ToQuery() with { Offset = 0, Limit = int.MaxValue };
-        var kinds = query.Kind is { } k ? [k] : new[] { AssetKind.Prop, AssetKind.Vehicle };
-        var keys = await Task.Run(() => kinds.Where(ThumbnailStore.Supports)
+        var kinds = query.Kind is { } k ? [k] : new[] { AssetKind.Vehicle, AssetKind.Ped, AssetKind.Clothing, AssetKind.Mlo, AssetKind.Prop };
+        var keys = await Task.Run(() => kinds.Where(ThumbnailStore.SupportsBulk)
             .SelectMany(kind => _queries.Search(query with { Kind = kind }).Items)
             .Select(ThumbKey.Of)
             .ToList());
