@@ -1,6 +1,7 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Runtime.InteropServices;
+using GtaAtlas.Data;
 
 namespace GtaAtlas.App.Ui;
 
@@ -20,21 +21,20 @@ internal static partial class Theme
     public static readonly Color Faint = Color.FromArgb(0x5C, 0x60, 0x6A);
     public static readonly Color Star = Color.FromArgb(0xF2, 0xC1, 0x4E);
 
-    private static readonly Color[] KindColors =
-    [
-        Color.FromArgb(0x5B, 0x9C, 0xF0), Color.FromArgb(0xF0, 0x9A, 0x5B), Color.FromArgb(0xA1, 0x84, 0xF0),
-        Color.FromArgb(0xF0, 0x6E, 0x9C), Color.FromArgb(0x5B, 0xC9, 0x7A), Color.FromArgb(0xE0, 0xC4, 0x5B),
-        Color.FromArgb(0x5B, 0xC9, 0xE0), Color.FromArgb(0xC9, 0x8A, 0x6E),
-    ];
-
-    /// <summary>Stable color per kind for placeholder tiles.</summary>
-    public static Color KindColor(string kind)
+    private static readonly Dictionary<string, Color> KindColors = new()
     {
-        var h = 0;
-        foreach (var c in kind)
-            h = h * 31 + c;
-        return KindColors[(h & int.MaxValue) % KindColors.Length];
-    }
+        [AssetKind.Prop] = Color.FromArgb(0x5B, 0x9C, 0xF0),
+        [AssetKind.Vehicle] = Color.FromArgb(0xF0, 0x9A, 0x5B),
+        [AssetKind.Ped] = Color.FromArgb(0x5B, 0xC9, 0x7A),
+        [AssetKind.Clothing] = Color.FromArgb(0xF0, 0x6E, 0x9C),
+        [AssetKind.Anim] = Color.FromArgb(0xA1, 0x84, 0xF0),
+        [AssetKind.AnimDict] = Color.FromArgb(0xC4, 0x8A, 0xE8),
+        [AssetKind.Mlo] = Color.FromArgb(0xE0, 0xC4, 0x5B),
+        [AssetKind.Ymap] = Color.FromArgb(0x5B, 0xC9, 0xE0),
+    };
+
+    /// <summary>Colour that identifies a kind on badges and placeholder tiles.</summary>
+    public static Color KindColor(string kind) => KindColors.GetValueOrDefault(kind, Muted);
 
     private static string Family(params string[] names)
     {
@@ -142,4 +142,9 @@ internal static class Glyph
     public const string Cube = "\uF158";
     public const string Photo = "\uE91B";
     public const string Stop = "\uE71A";
+    public const string Pause = "\uE769";
+    public const string Repeat = "\uE8EE";
+    public const string Code = "\uE943";
+    public const string FullScreen = "\uE740";
+    public const string Panel = "\uE90D";
 }

@@ -158,25 +158,68 @@ public sealed class AssetTextTests
     }
 
     [Fact]
-    public void Flattens_data_json()
+    public void Data_reads_as_labelled_rows_without_empty_ones()
     {
         var fields = AssetText.DataFields(
-            """{"make":"Grotti","seats":2,"lod":12.5,"flags":null,"bbMin":[-1,-2.25,0],"extra":{"a":true},"textures":[{"name":"Red","index":0},{"name":null,"index":1}]}""");
+            """{"make":"Grotti","timeFlags":2,"lodDist":12.5,"flags":null,"name":"","rooms":[],"bbMin":[-1,-2.25,0],"bbMax":[1,2.25,1],"duration":1.5}""");
 
         Assert.Equal(
         [
-            new DetailField("make", "Grotti"),
-            new DetailField("seats", "2"),
-            new DetailField("lod", "12.5"),
-            new DetailField("bbMin", "-1, -2.25, 0"),
-            new DetailField("extra.a", "true"),
-            new DetailField("textures[0]", "name: Red, index: 0"),
-            new DetailField("textures[1]", "index: 1"),
+            new DetailField("Size", "2 × 4.5 × 1 m"),
+            new DetailField("Make", "Grotti"),
+            new DetailField("Time flags", "2"),
+            new DetailField("LOD distance", "12.5"),
+            new DetailField("Bounds min", "-1, -2.25, 0"),
+            new DetailField("Bounds max", "1, 2.25, 1"),
+            new DetailField("Duration", "1.5 s"),
         ], fields);
+        Assert.Empty(AssetText.DataFields("""{"bbMin":[0,0,0],"bbMax":[0,0,0],"propsName":"null"}"""));
+    }
+
+    [Fact]
+    public void Clothing_textures_show_shop_name_or_dev_name()
+    {
+        const string json = """{"textures":[{"texture":0,"name":"Red","label":"L"},{"texture":1,"devName":"Outfit"},{"texture":2}]}""";
+
+        Assert.Equal(["Red", "Outfit", null], AssetText.ClothingTextures(json));
+        Assert.Equal([new DetailField("Texture 0", "Red"), new DetailField("Texture 1", "Outfit"), new DetailField("Texture 2", "—")], AssetText.DataFields(json));
     }
 
     [Fact]
     public void No_data_no_fields() => Assert.Empty(AssetText.DataFields(null));
+}
+
+public sealed class ScriptSnippetTests
+{
+    private static AssetSummary Asset(string kind, string key, string name, uint hash = 1) => new(1, kind, key, name, hash, null, "base");
+
+    [Fact]
+    public void Clip_loads_its_dictionary_and_plays()
+    {
+        var lua = ScriptSnippets.Lua(Asset(AssetKind.Anim, "amb@seat/idle_a", "idle_a"));
+
+        Assert.StartsWith("local dict = 'amb@seat'\nRequestAnimDict(dict)\n", lua);
+        Assert.Contains("TaskPlayAnim(PlayerPedId(), dict, 'idle_a',", lua);
+    }
+
+    [Fact]
+    public void Clothing_uses_the_component_or_prop_native_with_the_texture()
+    {
+        var item = Asset(AssetKind.Clothing, "c/6/138/f", "C/6/138/F");
+
+        Assert.Equal("SetPedComponentVariation(PlayerPedId(), 6, 138, 2, 0)", ScriptSnippets.Lua(item, """{"prop":false,"slot":6,"drawable":138}""", 2));
+        Assert.Equal("SetPedPropIndex(PlayerPedId(), 0, 7, 0, true)", ScriptSnippets.Lua(item, """{"prop":true,"slot":0,"drawable":7}"""));
+        Assert.Null(ScriptSnippets.Lua(item));
+    }
+
+    [Fact]
+    public void Models_known_only_by_hash_use_the_number()
+    {
+        Assert.Contains("local model = `prop_bench`", ScriptSnippets.Lua(Asset(AssetKind.Prop, "prop_bench", "prop_bench")));
+        Assert.Contains("local model = 0x0000ABCD", ScriptSnippets.Lua(Asset(AssetKind.Prop, "0x0000abcd", "0x0000ABCD", 0xABCD)));
+        Assert.Equal("RequestIpl('bh1_16_refurb')", ScriptSnippets.Lua(Asset(AssetKind.Ymap, "bh1_16_refurb", "bh1_16_refurb")));
+        Assert.Null(ScriptSnippets.Lua(Asset(AssetKind.Mlo, "v_x", "v_x")));
+    }
 }
 
 public sealed class DlcTableTests
