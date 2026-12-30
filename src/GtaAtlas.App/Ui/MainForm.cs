@@ -46,6 +46,7 @@ internal sealed class MainForm : Form
     private int _generation;
     private GameAssets? _assets;
     private readonly Thumbnails _thumbnails;
+    private readonly HoverPreview _hover;
 
     public MainForm(AppPaths paths, AtlasSettings settings, AtlasDb db)
     {
@@ -55,6 +56,7 @@ internal sealed class MainForm : Form
         _queries = new AssetQueries(db);
         _thumbnails = new Thumbnails(new ThumbnailStore(paths.Thumbnails), key => PreviewSources.ForThumbnail(_queries, key), Math.Max(50, settings.ThumbnailCacheMb) * (1L << 20));
         _grid.Thumbnails = _thumbnails;
+        _hover = new HoverPreview(_grid, _queries);
 
         Text = "GTA Atlas";
         Icon = AppIcon.Get();
@@ -178,6 +180,7 @@ internal sealed class MainForm : Form
         _generate.Click += (_, _) => ToggleGenerate();
         _grid.ItemActivated += (_, _) => OpenDetail();
         _grid.CopyRequested += (_, item) => Copy(AssetText.CopyText(item));
+        _grid.MenuRequested += (_, at) => ShowMenu(at);
         _dlcTable.DlcActivated += (_, d) => OpenDlc(d);
     }
 
@@ -219,6 +222,7 @@ internal sealed class MainForm : Form
             await _assets.Ready;
             _nav.SetLoading(null);
             _thumbnails.AttachAssets(_assets);
+            _hover.Assets = _assets;
             UpdateGenerateButton();
         }
         catch (Exception e)
@@ -233,6 +237,7 @@ internal sealed class MainForm : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        _hover.Dispose();
         _thumbnails.Dispose(); // uses the game cache: before it
         _assets?.Dispose();
         base.OnFormClosed(e);
@@ -385,6 +390,7 @@ internal sealed class MainForm : Form
         var favoritesChanged = false;
         using var form = new DetailForm(_queries, _assets, _grid.ItemAt, _grid.Count, _grid.SelectedIndex);
         form.FavoritesChanged += (_, _) => favoritesChanged = true;
+        _hover.Paused = true;
         _thumbnails.Paused = true; // the viewport gets the file cache and GPU to itself
         try
         {
@@ -393,6 +399,7 @@ internal sealed class MainForm : Form
         finally
         {
             _thumbnails.Paused = false;
+            _hover.Paused = false;
         }
         _grid.SelectedIndex = form.Index;
         if (favoritesChanged)
@@ -446,6 +453,32 @@ internal sealed class MainForm : Form
         _generate.Icon = Glyph.Photo;
         _generate.Text = "Generate thumbnails";
         _top.PerformLayout();
+    }
+
+    /// <summary>What can be done with the selected asset without opening it.</summary>
+    private void ShowMenu(Point at)
+    {
+        if (_grid.SelectedItem is not { } item)
+            return;
+        var name = AssetText.CopyText(item);
+        var hash = HashText.ToHex(item.Hash);
+        List<(PickerItem Item, Action Run)> actions =
+        [
+            (new(null, "Open", "Enter"), OpenDetail),
+            (new(null, "Copy name", "Ctrl+C"), () => Copy(name)),
+            (new(null, "Copy hash", hash), () => Copy(hash)),
+            (new(null, _queries.IsFavorite(item.Kind, item.Key) ? "Remove from favorites" : "Add to favorites", "Ctrl+D"), () => ToggleFavorite(item)),
+        ];
+        if (ScriptSnippets.Lua(item, _queries.Get(item.Id)?.Data) is { } lua)
+            actions.Insert(2, (new(null, "Copy Lua"), () =>
+            {
+                if (Clipboard2.TrySet(lua))
+                    _toast.Show("Copied Lua");
+            }));
+        var popup = new PickerPopup(actions.Select(a => a.Item).ToList(), selected: -1, filter: false, width: Px(270));
+        // Once the popup is gone: opening the detail window from inside its click would keep it on screen.
+        popup.Picked += (_, index) => BeginInvoke(actions[index].Run);
+        popup.Show(_grid, at);
     }
 
     private void ToggleFavorite(AssetSummary item)

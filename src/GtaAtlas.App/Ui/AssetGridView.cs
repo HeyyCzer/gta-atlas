@@ -45,6 +45,7 @@ internal sealed class AssetGridView : Control
         };
         _scrollBar.ValueChanged += (_, _) =>
         {
+            HoverChanged?.Invoke(this, EventArgs.Empty);
             // Dragging the bar is direct; only wheel/keyboard animate.
             if (!_syncingScrollBar)
                 _smooth.Jump(_scrollBar.Value);
@@ -91,6 +92,29 @@ internal sealed class AssetGridView : Control
     public event EventHandler? ItemActivated;
     public event EventHandler<AssetSummary>? CopyRequested;
 
+    /// <summary>Right click on an item (now the selected one); the argument is where, in this control.</summary>
+    public event EventHandler<Point>? MenuRequested;
+
+    /// <summary>The item under the mouse changed, or moved: <see cref="HoveredItem"/>, <see cref="HoverPreviewBounds"/>.</summary>
+    public event EventHandler? HoverChanged;
+
+    public AssetSummary? HoveredItem => _pager[_hover];
+
+    /// <summary>Where a live preview of the hovered item goes: over its card's image, or next to its row in the list.</summary>
+    public Rectangle HoverPreviewBounds
+    {
+        get
+        {
+            var item = ItemBounds(Math.Max(0, _hover));
+            if (_mode == ViewMode.Grid)
+                return Rectangle.Inflate(ImageBounds(item), -Px(4), -Px(4));
+            var size = new Size(Px(330), Px(220));
+            var x = item.Right - Px(48) - size.Width;
+            var below = item.Bottom + size.Height <= ClientSize.Height;
+            return new Rectangle(new Point(x, below ? item.Bottom : Math.Max(ListHeaderHeight, item.Top - size.Height)), size);
+        }
+    }
+
     /// <summary>Shown when there are no results.</summary>
     public string EmptyText { get; set; } = "No results";
 
@@ -121,6 +145,8 @@ internal sealed class AssetGridView : Control
         set
         {
             _mode = value;
+            _hover = -1;
+            HoverChanged?.Invoke(this, EventArgs.Empty);
             UpdateScroll();
             EnsureVisible(_selected);
             Invalidate();
@@ -133,6 +159,7 @@ internal sealed class AssetGridView : Control
         var keep = SelectedItem?.Id;
         _pager = pager;
         _hover = -1;
+        HoverChanged?.Invoke(this, EventArgs.Empty);
         UpdateScroll();
         _smooth.Jump(0);
         var index = keep is { } id ? pager.IndexOf(id) : -1;
@@ -175,6 +202,8 @@ internal sealed class AssetGridView : Control
             ? new Rectangle(Inset, y, CellWidth, ListRowHeight)
             : new Rectangle(Inset + col * (CellWidth + Gap), y, CellWidth, CardHeight);
     }
+
+    private Rectangle ImageBounds(Rectangle card) => new(card.X + Px(6), card.Y + Px(6), card.Width - Px(12), ImageHeight - Px(6));
 
     private Rectangle CopyBounds(Rectangle item)
     {
@@ -340,7 +369,7 @@ internal sealed class AssetGridView : Control
             selected ? Theme.Accent : hover ? Theme.BorderStrong : Theme.Border);
 
         // Image area: kind tile (same for every card of a kind: cached), with the thumbnail on top when there is one.
-        var image = new Rectangle(r.X + Px(6), r.Y + Px(6), r.Width - Px(12), ImageHeight - Px(6));
+        var image = ImageBounds(r);
         var cardBack = hover || selected ? Theme.Raised : Theme.Surface;
         var thumbnail = _thumbnails?.Get(item);
         g.DrawImageUnscaled(Tile(item.Kind, image.Size, cardBack, glyph: thumbnail is null), image.Location);
@@ -597,10 +626,13 @@ internal sealed class AssetGridView : Control
         var onCopy = hit >= 0 && CopyBounds(ItemBounds(hit)).Contains(location);
         if (hit != _hover || onCopy != _hoverCopy)
         {
-            if (hit != _hover)
+            var changed = hit != _hover;
+            if (changed)
                 _toolTip.SetToolTip(this, _pager[hit] is { } item ? $"{item.Name}\n{AssetText.Subtitle(item)}".TrimEnd() : null);
             _hover = hit;
             _hoverCopy = onCopy;
+            if (changed)
+                HoverChanged?.Invoke(this, EventArgs.Empty);
             Cursor = hit >= 0 ? Cursors.Hand : Cursors.Default;
             Invalidate();
         }
@@ -611,6 +643,7 @@ internal sealed class AssetGridView : Control
         _toolTip.SetToolTip(this, null);
         _hover = -1;
         _hoverCopy = false;
+        HoverChanged?.Invoke(this, EventArgs.Empty);
         Invalidate();
         base.OnMouseLeave(e);
     }
@@ -622,18 +655,26 @@ internal sealed class AssetGridView : Control
         if (hit >= 0)
         {
             SelectedIndex = hit;
-            if (e.Button == MouseButtons.Left && CopyBounds(ItemBounds(hit)).Contains(e.Location) && _pager[hit] is { } item)
+            var onCopy = CopyBounds(ItemBounds(hit)).Contains(e.Location);
+            if (e.Button == MouseButtons.Left && onCopy && _pager[hit] is { } item)
                 CopyRequested?.Invoke(this, item);
+            _activating = e is { Button: MouseButtons.Left, Clicks: 2 } && !onCopy;
         }
         base.OnMouseDown(e);
     }
 
-    protected override void OnMouseDoubleClick(MouseEventArgs e)
+    /// <summary>Second click of a double click. MouseDoubleClick isn't raised with a live preview over the card.</summary>
+    private bool _activating;
+
+    protected override void OnMouseUp(MouseEventArgs e)
     {
-        var hit = HitTest(e.Location);
-        if (hit >= 0 && !CopyBounds(ItemBounds(hit)).Contains(e.Location))
-            ItemActivated?.Invoke(this, EventArgs.Empty);
-        base.OnMouseDoubleClick(e);
+        base.OnMouseUp(e);
+        if (e.Button == MouseButtons.Right && HitTest(e.Location) >= 0)
+            MenuRequested?.Invoke(this, e.Location);
+        if (!_activating)
+            return;
+        _activating = false;
+        ItemActivated?.Invoke(this, EventArgs.Empty);
     }
 
     protected override void OnGotFocus(EventArgs e)
