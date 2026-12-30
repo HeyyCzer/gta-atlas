@@ -18,8 +18,11 @@
 - **Filters.** Filter by category, by the DLC that introduced the asset (load order resolved like the game does, overlays included), by gender for clothing, and by tags such as `scriptable`, `size: large`, `fragment` or vehicle class and make.
 - **`scriptable` props.** A prop gets this tag when its `.ytyp` is always loaded (`PERMANENT_ITYP_FILE` / `DLC_ITYP_REQUEST`), so `CreateObject` works anywhere on the map. Props from map sections and interiors only spawn while that area is streamed in.
 - **3D viewport.** Uses the CodeWalker renderer. Orbit, pan and zoom; pick the LOD; toggle wireframe, bounds and skeleton.
+- **Peds and clothing.** Change every component, prop and texture of a ped, or roll a random outfit. See clothes worn by the freemode ped or on their own.
+- **Animations.** Rest the mouse on a clip to play it right in the list. The details window has a timeline (scrub, frame step, speed, loop), root motion and a choice of ped; by default the app picks one that fits, animals included.
+- **Interiors and maps.** Walk through an MLO room by room, switch its entity sets, or fly around. YMAPs and IPLs show their entities where the game puts them, with coordinates.
 - **Thumbnails.** Rendered offscreen on a transparent background, queued with the visible cards first, and stored in a disk cache with a size limit.
-- **Copy-friendly.** Click any value (name, joaat, signed hash, hex, texture dict…) to copy it. `Ctrl+C` copies the name of the selected asset.
+- **Copy-friendly.** Click any value (name, joaat, signed hash, hex, texture dict…) to copy it. `Ctrl+C` copies the name of the selected asset. Right-click an asset, or use the details window, to copy a Lua snippet that uses it.
 - **Favorites.** Star assets with `Ctrl+D`. Favorites are filtered within each category.
 - **DLC table.** Every pack in load order. Double-click a pack to browse its content.
 
@@ -50,6 +53,9 @@ The app only reads the game. It never modifies game files. Everything it writes 
 | `Ctrl+L` | Grid / list view |
 | `L`, `W`, `B`, `S` in the viewport | Cycle LOD, wireframe, bounds, skeleton |
 | `R` / double-click in the viewport | Reset camera |
+| `Space`, `,`, `.` in a clip | Play / pause, step one frame |
+| `W` `A` `S` `D`, `Q` `E` in interiors and maps | Fly (`Shift` goes faster) |
+| `Tab` in details | Show / hide the side panel |
 | `Esc` | Close / clear |
 
 ### Command line

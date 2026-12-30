@@ -131,17 +131,20 @@ Reference pattern: `..\grzyClothTool\CodeWalker\CodeWalker\CustomPedsForm.cs` (p
 
 - [ ] Vehicles: paint (carcols palette), extras, liveries, wheels
 - [ ] Vehicle mods (modkit): list and apply parts in the viewport
-- [ ] Peds: assemble components (`.ydd` per slot), drawable/texture variations
-- [ ] Clothing: preview on a freemode ped (mp_m/mp_f) with the component applied; show `C/{comp}/{drawable}/{tex}` / `P/...`
+- [x] Peds: components and props per slot with drawable/texture steppers, random outfit, idle stance (`PedFiles`, `PedModel`; UI in `PreviewOptions`)
+- [x] Clothing: on the freemode ped with the camera on that body part, or alone; texture picker. Thumbnails show it alone
 
 ### Phase 6 — Animations
-- [ ] `.ycd` clip player on a ped (freemode skeleton by default; pick a ped)
-- [ ] Timeline: play/pause, scrub, speed, loop
-- [ ] Search by dictionary and clip; copy `dict` + `clip`
+- [x] `.ycd` clip player (`ClipPlayer`): the ped is picked from the dictionary/clip name (`ClipActors`: animals, cutscene actors, story characters, else freemode) or by hand; clips of objects and facial clips too; optional root motion
+- [x] Timeline: play/pause (Space), scrub, frame step (`,` `.`), speed, loop
+- [x] Clips of the dictionary listed beside the preview; copy `dict` + `clip`, copy Lua
+- [x] Hover a clip in the grid, list or detail window to play it (`HoverPreview`, `OptionPick.Peek`)
+- [ ] Camera clips (they report "moves a camera"); cutscenes with every actor and prop together
 
 ### Phase 7 — Map: MLOs, IPLs, YMAPs
-- [ ] MLO preview (rooms + entities, entity sets on/off)
-- [ ] YMAP/IPL: render the ymap's entities in isolation; show coordinates
+- [x] MLO preview: whole interior, enter or isolate a room, entity sets on/off, night, WASD/QE flight (`SceneModel`)
+- [x] YMAP/IPL: the file's entities in isolation (interiors, grass and distant lights included), entity list with coordinates, click to focus
+- [ ] Not drawn: car generators, occlusion boxes, particle effects, water
 - [ ] 2D map with location (optional: game map tile)
 - [ ] "Locations": where a prop appears in the world (reverse index archetype → ymap/position, built by the indexer)
 
@@ -152,7 +155,8 @@ Reference pattern: `..\grzyClothTool\CodeWalker\CodeWalker\CustomPedsForm.cs` (p
 - [ ] Diff between game versions: DB snapshot per build (`version.txt`) and comparison between snapshots
 
 ### Phase 9 — Extras / polish
-- [ ] Export scripting code (Lua/JS/C#) — e.g. `CreateObject(\`hash\`, ...)`
+- [x] Copy a Lua snippet for the asset (`ScriptSnippets`: details window and right-click menu)
+- [ ] The same in JS/C#
 - [ ] Export lists as CSV/JSON
 - [ ] Enhanced (gen9) support: separate path, separate DB
 - [ ] Support a `mods` folder / custom FiveM resources (index a loose folder)
@@ -161,6 +165,7 @@ Reference pattern: `..\grzyClothTool\CodeWalker\CodeWalker\CustomPedsForm.cs` (p
 
 ## Known risks
 
+- **One ped per renderer**: a `Ped`/`Drawable` holds its pose, so two renderers must not draw the same instance (`PedCache` is per view, parts are private copies).
 - **Reflection into CodeWalker privates** (`CacheInit`, `DXManager.clearcolour`): breaks if upstream renames them; `CacheInitTests` warns and the code falls back to the normal path.
 - **DXManager assumes a top-level Form**: `ClientSizeChanged` arrives before `InitScene` (guarded in `BuffersResized`); the render loop sleeps 100 ms when the app is not the active window.
 - **Memory**: the app's `GameFileCache` is ~400 MB managed after init (archetypes of every DLC), 2 GB LRU file cache. The indexer does not use the cache.
@@ -193,3 +198,4 @@ Reference pattern: `..\grzyClothTool\CodeWalker\CodeWalker\CustomPedsForm.cs` (p
 - 2026-11-03 — Phase 4 done. Thumbnail: prop ~140 ms, vehicle ~220 ms; generate-all ~9 vehicles/s. 384×256 PNG with alpha: prop ~14 KB, vehicle ~37 KB (all props ≈ 2.2 GB → hence the LRU limit). Format evaluated: JPEG loses transparency, WebP would need SkiaSharp (GDI+ cannot encode it) — stays PNG; swapping is isolated in `ThumbnailStore`. Findings: closing a window created on a thread without a message loop hangs (a test hung) → own STA thread; vehicle bodies come out white (paint comes from carcols, Phase 5); helicopters come out small (bbox includes the rotor). Working set with the detail open ~1.5 GB (2nd device + renderables cache).
 - 2026-11-03 — Post-Phase 4 polish. The detail sidebar misaligned when scrolling: `TextRenderer` ignores the `Graphics` `TranslateTransform` (backgrounds scrolled, text did not) → manual offset per rectangle; don't use transforms in controls that mix GDI and GDI+. Generated tags redone: props lose ytyp/assetType (kept in Properties) and gain `scriptable`, `fragment`, `timed`, `animated`, `lod`, `size: small|medium|large|huge`; peds without `Hash …`; MLOs without ytyp. `scriptable` = ytyp in `PERMANENT_ITYP_FILE` (gta5.meta) or `DLC_ITYP_REQUEST` (content.xml) → always resident, `CreateObject` works anywhere (15,750 props). DurtyFree's `ObjectList.ini` (21,631, the basis of plebmasters' "Scriptable") is a runtime dump: it matches on 15,163; the rest are interiors that were loaded during the dump (they only spawn with the interior loaded), `w_*` weapons (from `weaponarchetypes.meta`, not indexed yet) and DLCs newer than the list. gta5.meta uses `<xi:include>` without declaring the prefix → the XML parser fails unless handled.
 - 2026-11-03 — Release setup: `.github/workflows/release.yml` (tag `vX.Y.Z` → check against `<Version>` in `Directory.Build.props`, build, test, publish app + CLI zips, release notes from commits since the previous tag + GitHub-generated PR list) and `scripts/bump-version.ps1`. Must run on Windows (`net10.0-windows`, WinForms/D3D tests). PowerShell pitfall: a function named `Git` shadows `git.exe` (functions win, case-insensitive) → infinite recursion with no output; use `Invoke-Git`. README + repo description/topics added.
+- 2026-12-30 — Phases 5 (peds, clothing), 6 and 7 (MLO, YMAP/IPL) previews, thumbnails for every kind (clips and ymaps only as they come into view, not in generate-all) and hover playback. A `PreviewSource` record describes what to show; `ViewItem.Load` turns it into something the viewport and the thumbnail renderer both draw. Findings: (1) the renderer skips posing a model whose `PlayTime` didn't change, so every `ClipPlayer` adds its own sub-millisecond offset; (2) `YmapEntityDef` defaults to position (1,1,1); (3) MLO bounds in the files are unusable, framing uses the entities' boxes without room 0 (limbo) and outliers; (4) shadow/reflection proxies are hidden by flags and name (`SceneModel.IsProxy`), and normal-only decal shaders by hash (`LodFilter`); (5) grass needs `renderworldDetailDistMult`, distant lights only show at night; (6) hiding a D3D child window leaves its last frame on the parent, so the hover viewport is parked outside the grid and moved in on `ModelViewport.Drawn` (first complete frame), and `OnPaintBackground` must not erase it. UI testing from a script: DXGI doesn't present to windows outside every monitor (screenshots show stale pixels); WinForms raises `Click`/`MouseDoubleClick` only if the real cursor is over the control. Known gaps: vehicles still white (carcols), ymaps made of a single decal can be seen edge-on.
